@@ -14,7 +14,7 @@ Parameters:
     AllowedValues:
       - Tagged
       - All
-    Description: Monitor tagged CloudFormation stacks or every root stack in the account
+    Description: Monitor the tagged CloudFormation stacks or every root stack in the account
 
   MonitoringTagKey:
     Type: String
