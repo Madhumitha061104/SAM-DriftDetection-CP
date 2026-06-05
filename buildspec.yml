@@ -11,8 +11,4 @@ phases:
 
   post_build:
     commands:
-      - sam deploy \
-          --stack-name sam-drift-alert \
-          --capabilities CAPABILITY_IAM \
-          --no-confirm-changeset \
-          --no-fail-on-empty-changeset
+      - sam deploy --stack-name sam-drift-alert --capabilities CAPABILITY_IAM --no-confirm-changeset --no-fail-on-empty-changeset
