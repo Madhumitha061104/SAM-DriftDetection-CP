@@ -1,0 +1,242 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Multi-stack, multi-region manual change alerts for CloudFormation resources
+Parameters:
+  TeamsWebhookURL:
+    Type: String
+    NoEcho: true
+    Description: Microsoft Teams workflow or incoming webhook URL
+  StackSelectionMode:
+    Type: String
+    Default: Tagged
+    AllowedValues:
+    - Tagged
+    - All
+    Description: Monitor tagged CloudFormation stacks or every root stack in the account
+  MonitoringTagKey:
+    Type: String
+    Default: DriftMonitoring
+    Description: Stack tag key used when StackSelectionMode is Tagged
+  MonitoringTagValue:
+    Type: String
+    Default: Enabled
+    Description: Stack tag value used when StackSelectionMode is Tagged
+  ScanRegions:
+    Type: String
+    Default: ''
+    Description: Comma-separated regions to inventory. Leave empty to scan enabled
+      account regions.
+  InventoryRefreshSchedule:
+    Type: String
+    Default: rate(1 hour)
+    Description: Schedule used to rebuild the monitored resource inventory
+  CentralEventBusName:
+    Type: String
+    Default: sam-drift-alert-central-bus
+    Description: Stable bus name used by regional forwarding stacks
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+    - x86_64
+    Layers:
+    - Ref: DriftAlertCommonLayer
+Resources:
+  ResourceInventoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: Identifier
+        AttributeType: S
+      - AttributeName: ResourceKey
+        AttributeType: S
+      KeySchema:
+      - AttributeName: Identifier
+        KeyType: HASH
+      - AttributeName: ResourceKey
+        KeyType: RANGE
+  DriftAlertDedupeTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: EventKey
+        AttributeType: S
+      KeySchema:
+      - AttributeName: EventKey
+        KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ExpiresAt
+        Enabled: true
+  CentralEventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name:
+        Ref: CentralEventBusName
+  CentralEventBusPolicy:
+    Type: AWS::Events::EventBusPolicy
+    Properties:
+      EventBusName:
+        Ref: CentralEventBus
+      StatementId: AllowSameAccountRegionalForwarding
+      Statement:
+        Effect: Allow
+        Principal:
+          AWS:
+            Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+        Action: events:PutEvents
+        Resource:
+          Fn::GetAtt:
+          - CentralEventBus
+          - Arn
+  DriftAlertCommonLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      Description: Shared identifier, filtering, and Teams notification utilities
+      ContentUri: DriftAlertCommonLayer
+      CompatibleRuntimes:
+      - python3.12
+    Metadata:
+      BuildMethod: python3.12
+      SamResourceId: DriftAlertCommonLayer
+  InventoryBuilderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: InventoryBuilderFunction
+      Handler: app.lambda_handler
+      Description: Builds an inventory of resources belonging to monitored CloudFormation
+        stacks
+      Timeout: 900
+      MemorySize: 256
+      Environment:
+        Variables:
+          INVENTORY_TABLE_NAME:
+            Ref: ResourceInventoryTable
+          STACK_SELECTION_MODE:
+            Ref: StackSelectionMode
+          MONITORING_TAG_KEY:
+            Ref: MonitoringTagKey
+          MONITORING_TAG_VALUE:
+            Ref: MonitoringTagValue
+          SCAN_REGIONS:
+            Ref: ScanRegions
+          MONITORING_STACK_ID:
+            Ref: AWS::StackId
+      Policies:
+      - AWSLambdaBasicExecutionRole
+      - Statement:
+        - Effect: Allow
+          Action:
+          - cloudformation:DescribeStacks
+          - cloudformation:ListStacks
+          - cloudformation:ListStackResources
+          Resource: '*'
+        - Effect: Allow
+          Action:
+          - ec2:DescribeRegions
+          Resource: '*'
+        - Effect: Allow
+          Action:
+          - dynamodb:BatchWriteItem
+          - dynamodb:DeleteItem
+          - dynamodb:PutItem
+          - dynamodb:Scan
+          Resource:
+            Fn::GetAtt:
+            - ResourceInventoryTable
+            - Arn
+      Events:
+        InventoryRefresh:
+          Type: Schedule
+          Properties:
+            Schedule:
+              Ref: InventoryRefreshSchedule
+            Enabled: true
+    Metadata:
+      SamResourceId: InventoryBuilderFunction
+  DriftDetectionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: DriftDetectionFunction
+      Handler: app.lambda_handler
+      Description: Sends Teams alerts for manual changes to inventoried stack resources
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          INVENTORY_TABLE_NAME:
+            Ref: ResourceInventoryTable
+          DEDUPE_TABLE_NAME:
+            Ref: DriftAlertDedupeTable
+          TEAMS_WEBHOOK_URL:
+            Ref: TeamsWebhookURL
+      Policies:
+      - AWSLambdaBasicExecutionRole
+      - Statement:
+        - Effect: Allow
+          Action:
+          - dynamodb:Query
+          Resource:
+            Fn::GetAtt:
+            - ResourceInventoryTable
+            - Arn
+        - Effect: Allow
+          Action:
+          - dynamodb:PutItem
+          Resource:
+            Fn::GetAtt:
+            - DriftAlertDedupeTable
+            - Arn
+      Events:
+        LocalCloudTrailWriteEvents:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              detail-type:
+              - AWS API Call via CloudTrail
+              detail:
+                eventName:
+                - anything-but:
+                  - PutEvents
+                  - PutPartnerEvents
+                readOnly:
+                - false
+                - 'false'
+        ForwardedCloudTrailWriteEvents:
+          Type: EventBridgeRule
+          Properties:
+            EventBusName:
+              Ref: CentralEventBus
+            Pattern:
+              detail-type:
+              - AWS API Call via CloudTrail
+              detail:
+                eventName:
+                - anything-but:
+                  - PutEvents
+                  - PutPartnerEvents
+                readOnly:
+                - false
+                - 'false'
+    Metadata:
+      SamResourceId: DriftDetectionFunction
+Outputs:
+  CentralEventBusArn:
+    Description: Pass this ARN to each regional forwarding stack
+    Value:
+      Fn::GetAtt:
+      - CentralEventBus
+      - Arn
+  CentralEventBusNameOutput:
+    Description: Central custom EventBridge bus name
+    Value:
+      Ref: CentralEventBus
+  InventoryBuilderFunctionName:
+    Description: Invoke this function once after deployment to build the first inventory
+    Value:
+      Ref: InventoryBuilderFunction
+  DriftDetectionFunctionName:
+    Description: Function that sends Teams drift alerts
+    Value:
+      Ref: DriftDetectionFunction

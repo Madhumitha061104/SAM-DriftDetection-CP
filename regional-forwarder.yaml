@@ -1,0 +1,57 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Forwards regional CloudTrail write events to the central SAM drift alert bus
+
+Parameters:
+  CentralEventBusArn:
+    Type: String
+    Description: CentralEventBusArn output from the central sam-drift-alert stack
+
+Resources:
+  RegionalForwardingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - events.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      Policies:
+        - PolicyName: ForwardEventsToCentralBus
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - events:PutEvents
+                Resource: !Ref CentralEventBusArn
+
+  RegionalCloudTrailWriteForwarder:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Forwards regional CloudTrail write events to the central drift alert bus
+      EventPattern:
+        detail-type:
+          - AWS API Call via CloudTrail
+        detail:
+          eventName:
+            - anything-but:
+                - PutEvents
+                - PutPartnerEvents
+          readOnly:
+            - false
+            - 'false'
+      State: ENABLED
+      Targets:
+        - Arn: !Ref CentralEventBusArn
+          Id: CentralDriftAlertBus
+          RoleArn: !GetAtt RegionalForwardingRole.Arn
+
+Outputs:
+  ForwardingRuleArn:
+    Description: Regional EventBridge forwarding rule
+    Value: !GetAtt RegionalCloudTrailWriteForwarder.Arn

@@ -1,0 +1,13 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "sam-drift-alert"
+resolve_s3 = true
+s3_prefix = "sam-drift-alert"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "StackSelectionMode=\"Tagged\" MonitoringTagKey=\"DriftMonitoring\" MonitoringTagValue=\"Enabled\" ScanRegions=\"\" InventoryRefreshSchedule=\"rate(1 hour)\" CentralEventBusName=\"sam-drift-alert-central-bus\""
+image_repositories = []
+
+[default.global.parameters]
+region = "ap-south-1"
