@@ -1,10 +1,18 @@
 version: 0.2
 
 phases:
+  install:
+    commands:
+      - pip install aws-sam-cli
+
   build:
     commands:
       - sam build
 
   post_build:
     commands:
-      - sam deploy --no-confirm-changeset --no-fail-on-empty-changeset
+      - sam deploy \
+          --stack-name sam-drift-alert \
+          --capabilities CAPABILITY_IAM \
+          --no-confirm-changeset \
+          --no-fail-on-empty-changeset
